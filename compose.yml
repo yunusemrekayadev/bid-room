@@ -1,0 +1,87 @@
+name: bid-room
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: bid_room
+      POSTGRES_USER: bid_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - tender-data:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U bid_admin -d bid_room"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+  init:
+    image: postgres:18-alpine
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGDATABASE: bid_room
+      PGUSER: bid_admin
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      BID_API_DB_PASSWORD: ${BID_API_DB_PASSWORD:?Set BID_API_DB_PASSWORD in .env}
+    volumes:
+      - ./db:/migration:ro
+    entrypoint: [psql, -X, -v, ON_ERROR_STOP=1, --single-transaction, -f, /migration/schema.sql, -f, /migration/seed.sql, -f, /migration/roles.sql]
+  api:
+    image: bid-room-api:local
+    build:
+      context: .
+      target: runtime
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      PGHOST: db
+      PGDATABASE: bid_room
+      PGUSER: bid_gateway
+      PGPASSWORD: ${BID_API_DB_PASSWORD:?Set BID_API_DB_PASSWORD in .env}
+      PGSSLMODE: disable
+      BID_MASTER_KEY: ${BID_MASTER_KEY:?Set BID_MASTER_KEY in .env}
+      BIDDER_A_CODE: ${BIDDER_A_CODE:?Set BIDDER_A_CODE in .env}
+      BIDDER_B_CODE: ${BIDDER_B_CODE:?Set BIDDER_B_CODE in .env}
+      REVIEWER_CODE: ${REVIEWER_CODE:?Set REVIEWER_CODE in .env}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+  portal:
+    image: bid-room-portal:local
+    build:
+      context: portal
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      APP_KEY: ${APP_KEY:?Set APP_KEY in .env}
+      APP_ENV: production
+      APP_DEBUG: "false"
+      BID_API_URL: http://api:8080
+    ports:
+      - "127.0.0.1:${BID_ROOM_PORT:-4225}:80"
+    healthcheck:
+      test: [CMD, php, -r, "exit(file_get_contents('http://127.0.0.1/up') === false ? 1 : 0);"]
+      interval: 3s
+      timeout: 4s
+      retries: 25
+  verify:
+    profiles: [verify]
+    build:
+      context: .
+      target: verify
+    volumes:
+      - ./db:/fixtures:ro
+    environment:
+      PGHOST: db
+      PGDATABASE: bid_room
+      PGUSER: bid_admin
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGSSLMODE: disable
+      BID_INTEGRATION: "1"
+volumes:
+  tender-data:
